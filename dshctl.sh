@@ -2028,10 +2028,6 @@ plugin_engine_preflight() {
       checked += 1
       profileChecked += 1
       const ident = (pkg.name || name) + '@' + (pkg.version || '?')
-      if (Array.isArray(exemptions[ident]) && exemptions[ident].includes(target)) {
-        exempted += 1
-        continue
-      }
       const engines = pkg.engines && typeof pkg.engines === 'object' ? pkg.engines : {}
       const peers = pkg.peerDependencies && typeof pkg.peerDependencies === 'object' ? pkg.peerDependencies : {}
       let kind = ''
@@ -2044,6 +2040,10 @@ plugin_engine_preflight() {
         if (entries.length === 0) continue
         kind = 'peerDependencies'
         ranges = entries.map(([peer, range]) => peer + ': ' + range).join('; ')
+      }
+      if (Array.isArray(exemptions[ident]) && exemptions[ident].includes(target)) {
+        exempted += 1
+        continue
       }
       if (semver === undefined) {
         lines.push(['unknown', entry.name, ident, kind, ranges])
