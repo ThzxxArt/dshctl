@@ -5,6 +5,28 @@
 
 > 说明：1.4.0 是本项目首个以开源仓库形式发布的版本，更早的内部迭代历史不再追溯。
 
+## [1.6.6] - 2026-12-14
+
+### 新增
+
+- **安装/升级前的插件兼容性预检**：`--install` 在切换到目标源码版本后，读取目标
+  dsh 的 `package.json` 版本，逐个检查各 profile 已启用的 bundle 是否兼容。判定规则与
+  dsh 启动门禁一致：插件声明了 `engines.dsh` 时由它单独决定，否则回退
+  `@deepseek-ai/dsh` / `@deepseek-ai/dsh-*` 的 `peerDependencies`；预发布版本参与比较。
+  不兼容时在安装前列出「插件@版本（要求: 范围）」以及受影响的 profile 数，并提示升级
+  插件或等待兼容版本。**只提醒、不阻断**，`--dry-run` 行为不变。
+- 预检覆盖所有 profile（不只 `web`），跳过 `@deepseek-ai/*` 官方 bundle 与未安装的
+  bundle；semver 优先取自目标源码依赖，其次使用 Node 自带 npm 的副本，两者都不可用时
+  明确提示「无法判定」，不猜结论。
+- 版本豁免按精确 dsh 版本生效：预检会读取 profile 的 `compatibility.json`，已对目标版本
+  豁免的插件不计入跳过；未豁免的会提示升级后需重新授予（`--plugin-allow`）。
+
+### 测试
+
+- 新增 `tests/test_plugin_preflight.sh`（27 个断言）：目标版本读取、engines.dsh /
+  peerDependencies / 非法声明 / 多 profile 计数、精确版本豁免、全部兼容、无 profile、
+  无版本、只提醒不阻断，以及主流程接线顺序。
+
 ## [1.6.5] - 2026-11-24
 
 ### 新增

@@ -122,7 +122,7 @@ GATEWAY_HEARTBEAT_ACTION=""
 GATEWAY_HEARTBEAT_MS=""
 
 # dshctl 自身版本
-DSHCTL_VERSION="1.6.5"
+DSHCTL_VERSION="1.6.6"
 # 新操作组全局状态
 DATA_ACTION=""
 DATA_ARCHIVE=""
@@ -1915,6 +1915,16 @@ node_range_satisfied() {
   return 1
 }
 
+# 读取源码 package.json 的 version（目标 dsh 版本）；读不到返回 1
+repo_dsh_version() {
+  local pkg="$DSH_DIR/package.json" out=""
+  [ -r "$pkg" ] || return 1
+  command -v node >/dev/null 2>&1 || return 1
+  out="$(node -e 'const fs=require("fs"); const p=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if(p&&p.version!=null) process.stdout.write(String(p.version));' "$pkg" 2>/dev/null)" || return 1
+  [ -n "$out" ] || return 1
+  printf '%s' "$out"
+}
+
 # 读取源码 package.json 的 engines.node（数组写法按 || 合并）；读不到返回 1
 repo_node_engines() {
   local pkg="$DSH_DIR/package.json" out=""
@@ -1951,6 +1961,164 @@ check_repo_node_engines() {
       warn "如需留在当前 Node，可固定到要求更低的 tag：dshctl --install --ref dsh-v<版本>"
       ;;
   esac
+  return 0
+}
+
+# 插件兼容性预检：目标 dsh 版本 vs 各 profile 已启用 bundle 的 engines.dsh
+# （未声明时回退 @deepseek-ai/dsh* peerDependencies）。判定与 dsh 启动门禁同源：
+# engines.dsh 单独决定，否则全部 dsh peer 都必须满足；预发布参与比较。
+# 只提醒、不阻断；semver 取自目标源码依赖或 Node 自带 npm 的副本。
+plugin_engine_preflight() {
+  local target="" out="" kind a b c d e f
+  local checked=0 skipped=0 profile_count=0 skipped_profiles=0 exempted=0 semver_ok=1 skip_lines="" unknown_lines=""
+  target="$(repo_dsh_version 2>/dev/null || true)"
+  if [ -z "$target" ]; then
+    info "无法读取目标 dsh 版本，跳过插件兼容性预检。"
+    return 0
+  fi
+  if [ ! -d "$PROFILES_DIR" ]; then
+    info "未发现 profile 目录，跳过插件兼容性预检。"
+    return 0
+  fi
+  if ! command -v node >/dev/null 2>&1; then
+    info "未找到 node，跳过插件兼容性预检。"
+    return 0
+  fi
+  out="$(node - "$PROFILES_DIR" "$target" "$DSH_DIR" <<'NODE'
+  const fs = require('node:fs')
+  const path = require('node:path')
+  const { createRequire } = require('node:module')
+
+  const [profilesDir, target, dshDir] = process.argv.slice(2)
+  let semver
+  for (const base of [
+    path.join(dshDir, 'package.json'),
+    path.resolve(path.dirname(process.execPath), '..', 'lib', 'node_modules', 'npm', 'package.json'),
+  ]) {
+    try { semver = createRequire(base)('semver'); break } catch {}
+  }
+  if (semver === undefined) {
+    try { semver = createRequire(path.join(process.cwd(), 'package.json'))('semver') } catch {}
+  }
+
+  const isDshPeer = (name) => name === '@deepseek-ai/dsh' || name.startsWith('@deepseek-ai/dsh-')
+  const parse = (text) => { try { return JSON.parse(text) } catch { return undefined } }
+  const lines = []
+  let checked = 0
+  let skipped = 0
+  let exempted = 0
+  const checkedProfiles = new Set()
+  const skippedProfiles = new Set()
+  let profiles = []
+  try { profiles = fs.readdirSync(profilesDir, { withFileTypes: true }) } catch {}
+
+  for (const entry of profiles) {
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
+    const dir = path.join(profilesDir, entry.name)
+    const manifest = parse((() => { try { return fs.readFileSync(path.join(dir, 'package.json'), 'utf8') } catch { return '' } })())
+    const bundles = manifest && manifest.dsh && manifest.dsh.profile && manifest.dsh.profile.bundles
+    if (!Array.isArray(bundles) || bundles.length === 0) continue
+    const compat = parse((() => { try { return fs.readFileSync(path.join(dir, 'compatibility.json'), 'utf8') } catch { return '' } })())
+    const exemptions = compat && typeof compat === 'object' && !Array.isArray(compat) ? compat : {}
+    let profileChecked = 0
+    for (const name of bundles) {
+      if (typeof name !== 'string' || name.startsWith('@deepseek-ai/') || name.startsWith('cordis:')) continue
+      const pkg = parse((() => { try { return fs.readFileSync(path.join(dir, 'node_modules', name, 'package.json'), 'utf8') } catch { return '' } })())
+      if (pkg === undefined) continue
+      checked += 1
+      profileChecked += 1
+      const ident = (pkg.name || name) + '@' + (pkg.version || '?')
+      if (Array.isArray(exemptions[ident]) && exemptions[ident].includes(target)) {
+        exempted += 1
+        continue
+      }
+      const engines = pkg.engines && typeof pkg.engines === 'object' ? pkg.engines : {}
+      const peers = pkg.peerDependencies && typeof pkg.peerDependencies === 'object' ? pkg.peerDependencies : {}
+      let kind = ''
+      let ranges = ''
+      if (Object.hasOwn(engines, 'dsh')) {
+        kind = 'engines.dsh'
+        ranges = typeof engines.dsh === 'string' ? engines.dsh : String(engines.dsh)
+      } else {
+        const entries = Object.entries(peers).filter(([peer]) => isDshPeer(peer))
+        if (entries.length === 0) continue
+        kind = 'peerDependencies'
+        ranges = entries.map(([peer, range]) => peer + ': ' + range).join('; ')
+      }
+      if (semver === undefined) {
+        lines.push(['unknown', entry.name, ident, kind, ranges])
+        continue
+      }
+      let failed = ''
+      if (kind === 'engines.dsh') {
+        if (typeof engines.dsh !== 'string') failed = '非法声明'
+        else if (!semver.satisfies(target, engines.dsh, { includePrerelease: true })) failed = engines.dsh
+      } else {
+        const unmet = []
+        for (const [peer, range] of Object.entries(peers)) {
+          if (!isDshPeer(peer)) continue
+          const requirement = ['workspace:^', 'workspace:~', 'workspace:*'].includes(range) ? target : range
+          if (typeof range !== 'string' || !semver.satisfies(target, requirement, { includePrerelease: true })) {
+            unmet.push(peer + ': ' + range)
+          }
+        }
+        if (unmet.length > 0) failed = unmet.join('; ')
+      }
+      if (failed !== '') {
+        skipped += 1
+        skippedProfiles.add(entry.name)
+        lines.push(['skip', entry.name, ident, kind, failed])
+      }
+    }
+    if (profileChecked > 0) checkedProfiles.add(entry.name)
+  }
+  lines.push(['summary', String(checkedProfiles.size), String(checked), String(skipped), String(skippedProfiles.size), String(exempted), semver === undefined ? '0' : '1'])
+  process.stdout.write(lines.map((row) => row.join('\t')).join('\n') + '\n')
+NODE
+)" || {
+    warn "插件兼容性预检执行失败（已跳过，不影响安装）。"
+    return 0
+  }
+  [ -n "$out" ] || { info "未发现可检查的 profile 插件。"; return 0; }
+  while IFS=$'\t' read -r kind a b c d e f; do
+    case "$kind" in
+      skip)
+        skip_lines="${skip_lines}  [${a}] ${b}（${c}: ${d}）"$'\n'
+        ;;
+      unknown)
+        unknown_lines="${unknown_lines}  [${a}] ${b}（${c}: ${d}）"$'\n'
+        ;;
+      summary)
+        profile_count="$a"; checked="$b"; skipped="$c"; skipped_profiles="$d"; exempted="$e"; semver_ok="$f"
+        ;;
+    esac
+  done <<< "$out"
+  if [ "$checked" -eq 0 ]; then
+    info "未发现已安装的 profile 插件，跳过兼容性预检。"
+    return 0
+  fi
+  step "插件兼容性预检（目标 dsh ${target}）"
+  if [ "$semver_ok" -eq 0 ]; then
+    if [ -n "$unknown_lines" ]; then
+      warn "未找到可用的 semver 模块，无法判定以下插件与 dsh ${target} 的兼容性："
+      while IFS= read -r line; do [ -n "$line" ] && warn "$line"; done <<< "$unknown_lines"
+      warn "安装后若插件被拒载，可先更新插件或查看 dsh 启动日志；本预检未阻断安装。"
+    else
+      ok "已装 profile 插件均未声明 dsh 版本要求（未找到 semver，无需判定）"
+    fi
+    return 0
+  fi
+  local exempt_note=""
+  [ "$exempted" -gt 0 ] && exempt_note="；另有 ${exempted} 个已按精确版本豁免"
+  if [ "$skipped" -gt 0 ]; then
+    warn "目标 dsh ${target} 下，以下已装插件会被跳过（共 ${skipped} 个，涉及 ${skipped_profiles} 个 profile${exempt_note}）："
+    while IFS= read -r line; do [ -n "$line" ] && warn "$line"; done <<< "$skip_lines"
+    warn "升级后这些插件不会加载；请先更新插件，或等其发布兼容 ${target} 的版本。"
+    warn "版本豁免只对精确 dsh 版本生效，升级后需重新授予：dshctl --plugin-allow <包名>@<精确版本>"
+    info "该预检只提醒，不阻断安装。"
+  else
+    ok "已装 profile 插件均声明兼容 dsh ${target}（检查 ${checked} 个 bundle，涉及 ${profile_count} 个 profile${exempt_note}）"
+  fi
   return 0
 }
 
@@ -6181,6 +6349,7 @@ main() {
   ensure_node
   ensure_repo
   check_repo_node_engines
+  plugin_engine_preflight
   preupgrade_backup_if_needed
 
   # 版本就绪后再确定 Web 绑定方式（0.2.1+ 拒绝通配地址）

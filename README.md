@@ -37,8 +37,8 @@ dshctl 把这些收敛为一条命令，并且刻意做成**可反复执行**的
   克隆源码 → 安装依赖（含 lefthook 自愈）→ 构建 → 写 `.env` → 安装 `dsh` 启动器。
 - **网络友好**：代理自动探测（7890/7891/7897/1080 等）、GitHub 镜像、npm/Node 镜像自动回退；
   未显式指定代理时不会偷偷写入 git 配置。
-- **增量与安全**：源码未变化自动跳过 install/build；升级前自动备份 `~/.dsh`；
-  所有破坏性操作需确认，均支持 `--dry-run` 预览。
+- **增量与安全**：源码未变化自动跳过 install/build；升级前自动备份 `~/.dsh`，并预检
+  已装插件在目标 dsh 版本下是否会被跳过；所有破坏性操作需确认，均支持 `--dry-run` 预览。
 - **运维闭环**：`--status` / `--doctor` / `--start|--stop|--restart|--logs`，可选 `systemd --user` 常驻。
 - **访问与暴露**：`--url` 打印带 token 地址；`--web-lan` / `--host <IP>` 局域网绑定（按 dsh 版本自动选择具体网卡地址或旧版 `0.0.0.0` 补丁）；`--public-url` 反向代理对外地址；`--tls-cert` / `--tls-key` 原生 HTTPS；`--port 0` 系统分配端口。
 - **插件管理**：profile 级增删改查，支持 npm 包名、GitHub Release 的 `.tgz` 资产、git 与本地路径；pnpm 11 供应链策略（`minimumReleaseAge`）的审计、等待时间预估与锁文件重建；支持 dsh 0.2.0+ 的插件兼容性门禁（精确版本豁免的查询/授予/撤销）。

@@ -45,6 +45,10 @@ bash dshctl.sh --install --clean
 `pnpm install` 与 `pnpm run build`。每次源码版本变化前，运行数据（`~/.dsh`）会自动备份到
 `~/dshctl-preupgrade-<时间戳>.tar.gz`（保留最近 3 份，`--no-backup` 可关闭）。
 
+切换到目标源码版本后、安装构建前，dshctl 会做一次**插件兼容性预检**：按各 profile 的
+`dsh.profile.bundles` 读取已装插件的 `engines.dsh`（未声明时回退 dsh peers），列出在目标
+dsh 版本下会被启动拒载的插件。预检只提醒、不阻断，失败也不会影响安装。
+
 ### 无头自检
 
 ```bash
@@ -223,6 +227,24 @@ bash dshctl.sh --plugin-revoke pkg@1.2.3            # 撤销豁免
 `~/.dsh/profiles/<profile>/compatibility.json`。授予豁免意味着接受崩溃或数据损坏风险，
 更推荐先尝试安装与该 dsh 版本兼容的插件版本。这与 `minimumReleaseAge`（发布年龄冷静期）
 是两个不同的机制。
+
+**升级前预检**：`--install` 切换到目标源码版本后，会按所有 profile 的
+`dsh.profile.bundles` 检查已装插件，提前列出在新 dsh 下会被跳过的插件：
+
+```text
+== 插件兼容性预检（目标 dsh 0.3.0-rc.2） ==
+WARN 目标 dsh 0.3.0-rc.2 下，以下已装插件会被跳过（共 4 个，涉及 1 个 profile）：
+WARN   [web] dsh-novel-write-engine@0.2.20（engines.dsh: >=0.2.1-rc.2 <0.3.0-0）
+...
+INFO 该预检只提醒，不阻断安装。
+```
+
+判定规则与 dsh 启动门禁一致：`engines.dsh` 单独决定，未声明时回退 dsh peers；
+预发布版本参与比较。预检会读取 profile 的 `compatibility.json`，已对目标版本豁免的插件
+不计入跳过；未豁免的插件在升级后需要重新授予豁免。预检只读，`--dry-run` 不触发；
+若目标源码依赖与 Node 自带 npm 中都没有 semver，会明确提示「无法判定」而不是猜测结论。
+范围是各 profile 的 `dsh.profile.bundles`；直接在 `cordis.patch.yml` 里 insert 的插件行
+不在预检内（dsh 启动时仍会按同一规则拒绝并写入日志）。
 
 ## 5. 模型配置维护
 
