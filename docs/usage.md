@@ -44,6 +44,8 @@ bash dshctl.sh --install --clean
 重复执行 `--install` 是安全的：源码未变化且构建产物存在时，会自动跳过
 `pnpm install` 与 `pnpm run build`。每次源码版本变化前，运行数据（`~/.dsh`）会自动备份到
 `~/dshctl-preupgrade-<时间戳>.tar.gz`（保留最近 3 份，`--no-backup` 可关闭）。
+同一目标源码版本连续失败重试不会重复打包（记录在 `~/.local/state/dsh/preupgrade.state`；
+备份文件被删除后会重新打包，需要额外快照时用 `--data-backup`）。
 
 切换到目标源码版本后、安装构建前，dshctl 会做一次**插件兼容性预检**：按各 profile 的
 `dsh.profile.bundles` 读取已装插件的 `engines.dsh`（未声明时回退 dsh peers），列出在目标

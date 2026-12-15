@@ -122,7 +122,7 @@ GATEWAY_HEARTBEAT_ACTION=""
 GATEWAY_HEARTBEAT_MS=""
 
 # dshctl 自身版本
-DSHCTL_VERSION="1.6.6"
+DSHCTL_VERSION="1.6.7"
 # 新操作组全局状态
 DATA_ACTION=""
 DATA_ARCHIVE=""
@@ -165,6 +165,8 @@ PROFILES_DIR="$DSH_HOME_ABS/profiles"
 STATE_INSTALL_VERSION_FILE="$STATE_DIR/installed.version"
 STATE_INSTALL_HEAD_FILE="$STATE_DIR/installed.head"
 STATE_INSTALL_HISTORY_FILE="$STATE_DIR/installed.history"
+# 最近一次成功的升级前备份（第 1 行目标 HEAD，第 2 行备份路径）；用于避免连续失败重试重复打包
+STATE_PREUPGRADE_STATE_FILE="$STATE_DIR/preupgrade.state"
 
 # 旧版本（dsh-install 时代）文件名，用于兼容迁移与清理
 LEGACY_LOG="$HOME/.dsh-install.log"
@@ -2163,6 +2165,18 @@ build_failure_hint() {
     recent="$(tail -n 150 -- "$LOG_FILE" 2>/dev/null || true)"
   fi
   case "$recent" in
+    *"No space left on device"*|*ENOSPC*)
+      local tmp_dir="${TMPDIR:-/tmp}"
+      warn "构建失败：磁盘或构建临时目录空间不足（No space left on device）。"
+      warn "常见原因是 /tmp 为容量较小的 tmpfs 且被旧临时文件占满；此场景与旧构建产物无关，--clean-build / --clean 通常无效。"
+      warn "排查临时目录: df -h \"$tmp_dir\" && df -i \"$tmp_dir\" && du -sh \"$tmp_dir\"/* 2>/dev/null | sort -h | tail -n 20"
+      warn "清理陈旧临时文件后重试；也可把构建临时目录放到空间充足的分区："
+      warn "  mkdir -p \"\$HOME/.cache/dsh-build-tmp\" && TMPDIR=\"\$HOME/.cache/dsh-build-tmp\" dshctl --install --rebuild ..."
+      ;;
+    *"signal SIGKILL"*|*"out of memory"*|*ENOMEM*|*"Killed signal terminated"*)
+      warn "构建失败：构建进程被强制终止（SIGKILL / OOM），通常是内存或 Swap 不足，或 tmpfs 占满内存。"
+      warn "排查: free -h && df -h \"${TMPDIR:-/tmp}\"；关闭占用内存的进程或增加内存/Swap 后重试。"
+      ;;
     *MISSING_EXPORT*|*"Build failed with"*)
       warn "构建失败：MISSING_EXPORT / Build failed 通常意味着更新源码后残留旧构建产物（lib/），或上游 master 处于过渡期提交。"
       warn "建议按顺序尝试："
@@ -3038,6 +3052,19 @@ do_status() {
   fi
 }
 
+# 文件系统可用空间（KB）与剩余 inode 数；不可用/不可解析时输出空
+fs_avail_kb() {
+  [ -d "$1" ] || return 0
+  df -Pk "$1" 2>/dev/null | awk 'NR==2{print $4}' || true
+  return 0
+}
+
+fs_free_inodes() {
+  [ -d "$1" ] || return 0
+  df -Pi "$1" 2>/dev/null | awk 'NR==2{print $4}' || true
+  return 0
+}
+
 do_doctor() {
   step "环境体检"
   resolve_effective_port
@@ -3101,7 +3128,8 @@ do_doctor() {
 
   # 磁盘 / 内存
   local avail_kb
-  avail_kb="$(df -Pk "$HOME" 2>/dev/null | awk 'NR==2{print $4}' || true)"
+  avail_kb="$(fs_avail_kb "$HOME")"
+  case "$avail_kb" in ''|*[!0-9]*) avail_kb="" ;; esac
   if [ -n "$avail_kb" ]; then
     local avail_gb=$((avail_kb / 1048576))
     if [ "$avail_kb" -lt 5242880 ]; then
@@ -3109,6 +3137,34 @@ do_doctor() {
       problems=$((problems + 1))
     else
       printf '  磁盘空间   : ✔ %s GB 可用\n' "$avail_gb"
+    fi
+  fi
+
+  # 构建临时目录（TMPDIR，默认 /tmp）：/tmp 常是容量较小的 tmpfs，被旧临时文件占满时
+  # 编译器会报 No space left on device，甚至因 tmpfs 吃掉内存导致构建进程被 OOM 杀死。
+  local tmp_dir="${TMPDIR:-/tmp}"
+  if [ ! -d "$tmp_dir" ]; then
+    printf '  构建临时盘 : ⚠ TMPDIR 不存在（%s）\n' "$tmp_dir"
+    problems=$((problems + 1))
+  else
+    local tmp_avail_kb="" tmp_ifree=""
+    tmp_avail_kb="$(fs_avail_kb "$tmp_dir")"
+    case "$tmp_avail_kb" in ''|*[!0-9]*) tmp_avail_kb="" ;; esac
+    tmp_ifree="$(fs_free_inodes "$tmp_dir")"
+    case "$tmp_ifree" in ''|*[!0-9]*) tmp_ifree="" ;; esac
+    if [ -n "$tmp_avail_kb" ] && [ "$tmp_avail_kb" -lt 2097152 ]; then
+      printf '  构建临时盘 : ⚠ TMPDIR=%s 仅 %s GB 可用（建议 ≥2 GB）\n' \
+        "$tmp_dir" "$((tmp_avail_kb / 1048576))"
+      problems=$((problems + 1))
+    elif [ -n "$tmp_avail_kb" ]; then
+      printf '  构建临时盘 : ✔ TMPDIR=%s 可用 %s GB\n' \
+        "$tmp_dir" "$((tmp_avail_kb / 1048576))"
+    fi
+    if [ -n "$tmp_ifree" ] && [ "$tmp_ifree" -lt 1000 ]; then
+      printf '  inode 余量 : ⚠ %s 仅 %s 个可用（临时文件过多同样会导致 ENOSPC）\n' "$tmp_dir" "$tmp_ifree"
+      problems=$((problems + 1))
+    elif [ -n "$tmp_ifree" ]; then
+      printf '  inode 余量 : ✔ %s 剩余 %s 个\n' "$tmp_dir" "$tmp_ifree"
     fi
   fi
   local mem_mb=""
@@ -5349,11 +5405,19 @@ preupgrade_backup_if_needed() {
   [ -n "$(ls -A "$DSH_HOME_ABS" 2>/dev/null)" ] || return 0
   local new_head="${REPO_HEAD:-}"
   [ -n "$new_head" ] || return 0
-  local prev_head=""
+  local prev_head="" last_backup_head="" last_backup_file=""
   if [ -f "$STATE_INSTALL_HEAD_FILE" ]; then
     prev_head="$(cat "$STATE_INSTALL_HEAD_FILE" 2>/dev/null || true)"
   fi
   if [ "$prev_head" = "$new_head" ]; then
+    return 0
+  fi
+  if [ -f "$STATE_PREUPGRADE_STATE_FILE" ]; then
+    last_backup_head="$(sed -n '1p' "$STATE_PREUPGRADE_STATE_FILE" 2>/dev/null || true)"
+    last_backup_file="$(sed -n '2p' "$STATE_PREUPGRADE_STATE_FILE" 2>/dev/null || true)"
+  fi
+  if [ "$last_backup_head" = "$new_head" ] && [ -n "$last_backup_file" ] && [ -f "$last_backup_file" ]; then
+    info "目标源码版本（${new_head:0:12}）的升级前备份已存在: ${last_backup_file}（跳过重复打包；需要时可用 --data-backup 手动备份）"
     return 0
   fi
   local reason="源码版本变化"
@@ -5364,6 +5428,8 @@ preupgrade_backup_if_needed() {
   info "升级前数据保护（${reason}）：备份 $DSH_HOME_ABS → $backup_file"
   if tar -czf "$backup_file" -C "$(dirname -- "$DSH_HOME_ABS")" "$(basename -- "$DSH_HOME_ABS")" 2>/dev/null; then
     chmod 600 "$backup_file" 2>/dev/null || true
+    mkdir -p "$STATE_DIR" 2>/dev/null || true
+    printf '%s\n%s\n' "$new_head" "$backup_file" > "$STATE_PREUPGRADE_STATE_FILE" 2>/dev/null || true
     ok "已备份: $backup_file"
     local old
     while IFS= read -r old; do

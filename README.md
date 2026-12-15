@@ -177,6 +177,8 @@ bash dshctl.sh --purge -y         # 完全卸载（自动备份 ~/.dsh 后清理
 ## 常见问题
 
 - 安装失败 / GitHub 或 npm 不可达 → [docs/troubleshooting.md](docs/troubleshooting.md)
+- 构建报 `No space left on device` 或 `signal SIGKILL` → `dshctl --doctor` 检查 `TMPDIR`（默认 `/tmp`）
+  的可用空间与 inode；清理 `/tmp` 陈旧临时文件，或用 `TMPDIR="$HOME/.cache/dsh-build-tmp" dshctl --install --rebuild` 重试
 - 升级后旧会话发不出消息 → 0.2.0 起会自动迁移，一般无需操作；必要时 `dshctl --data-archive-sessions`
 - dsh 启动报 `.env` 中的 `DEEPSEEK_BASE_URL` 非法 → `dshctl --model-fix`
 - 插件安装被 pnpm 供应链策略拦截 → `dshctl --plugin-policy` / `--plugin-repair`

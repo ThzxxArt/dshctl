@@ -30,7 +30,11 @@ dshctl --status / --doctor / --restart / --logs
   pnpm via Corepack → clone → `pnpm install` → `pnpm run build` → `.env` → `dsh` launcher.
 - Idempotent and incremental: skips install/build when the source tree is unchanged,
   backs up `~/.dsh` and preflights installed plugins against the target dsh version before
-  upgrades, prints the failing line on errors.
+  upgrades, prints the failing line on errors. Repeated failed retries for the same target
+  HEAD reuse the existing pre-upgrade backup instead of repacking it.
+- Diagnostics: `--doctor` checks free space and inodes on `$HOME` and the build temp dir
+  (`TMPDIR`, default `/tmp`); build failure hints distinguish ENOSPC and OOM/SIGKILL from
+  stale build artifacts and suggest cleaning `/tmp` or overriding `TMPDIR`.
 - China-network friendly: proxy auto-detection, GitHub mirror, npm/Node mirror fallback.
 - Operations: `--status`, `--doctor`, `--start|--stop|--restart|--logs`, optional `systemd --user`.
 - Web exposure: `--url`, `--web-lan` / `--host <IP>` (binds a concrete interface address on

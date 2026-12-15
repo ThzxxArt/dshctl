@@ -95,6 +95,39 @@ bash dshctl.sh --install --ref <tag>                     # 锁定到具体版本
 
 手工等价操作：在源码目录执行 `pnpm install && pnpm run clean && pnpm run build`。
 
+### 构建报 No space left on device（/tmp 满）
+
+症状：`pnpm run build` 在 native addon / 编译器阶段报
+`fatal error: error writing to /tmp/ccXXXXXX.s: No space left on device` 或 `ENOSPC`。
+
+这不是残留旧构建产物的问题（`--clean-build` / `--clean` 通常无效），而是构建临时目录
+（`TMPDIR`，默认 `/tmp`）所在文件系统空间或 inode 不足。`/tmp` 常挂载为容量较小的
+tmpfs，一旦被旧临时文件占满就会直接中断编译，并可能因 tmpfs 占用内存连带触发 OOM。
+
+```bash
+df -h /tmp
+df -i /tmp
+du -sh /tmp/* 2>/dev/null | sort -h | tail -n 20
+# 确认没有任务在使用后清理陈旧临时文件，例如删除某个旧工具的临时目录
+# 也可以把构建临时目录切到空间充足的分区后重试：
+mkdir -p "$HOME/.cache/dsh-build-tmp"
+TMPDIR="$HOME/.cache/dsh-build-tmp" dshctl --install --force-update --rebuild
+```
+
+`dshctl --doctor` 现在同时检查 `$HOME` 与构建临时盘（`TMPDIR`，默认 `/tmp`）的可用空间
+（低于 2 GB 告警）与剩余 inode（低于 1000 告警）。
+
+### 构建进程被 SIGKILL / OOM
+
+症状：构建输出出现 `outcome: signal SIGKILL`、`Killed signal terminated program cc1plus`
+或 `JavaScript heap out of memory`。常见原因是内存/Swap 不足，或 `/tmp` tmpfs 占用过多内存。
+
+```bash
+free -h
+df -h /tmp
+# 关闭占用内存的进程、清理 /tmp 或增加内存/Swap 后重试
+```
+
 ## 运行 / 模型
 
 ### dsh 启动时报 `.env` 中的 `DEEPSEEK_BASE_URL` 非法

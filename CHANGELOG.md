@@ -5,6 +5,39 @@
 
 > 说明：1.4.0 是本项目首个以开源仓库形式发布的版本，更早的内部迭代历史不再追溯。
 
+## [1.6.7] - 2026-12-15
+
+### 新增
+
+- **构建失败诊断覆盖磁盘空间不足与 OOM**：`build_failure_hint` 新增识别
+  `No space left on device` / `ENOSPC` 与 `signal SIGKILL` / `out of memory` /
+  `Killed signal terminated`：
+  - 空间不足时明确说明此场景与旧构建产物无关、`--clean-build` / `--clean` 通常无效，
+    给出临时目录（`TMPDIR`，默认 `/tmp`）的 `df -h` / `df -i` / `du` 排查命令，
+    以及通过 `TMPDIR=<大分区目录>` 重试的做法；
+  - 进程被 SIGKILL 时提示检查内存/Swap 与 tmpfs 占用。
+- **`--doctor` 新增构建临时盘检查**：读取 `TMPDIR`（默认 `/tmp`）所在文件系统的
+  可用空间与剩余 inode；空间不足 2 GB、inode 不足 1000 或 `TMPDIR` 不存在时计入问题，
+  避免 `/tmp` tmpfs 被占满导致编译器写临时文件失败或构建进程被 OOM 杀死。
+
+### 修复
+
+- **连续安装失败重复生成升级前备份**：`preupgrade_backup_if_needed` 成功后把目标 HEAD
+  与备份路径写入 `~/.local/state/dsh/preupgrade.state`；目标 HEAD 相同且备份文件仍存在时
+  跳过重复打包（此前每次失败重试都会再生成一份数百 MB 备份）。备份文件被删除后仍会重新
+  打包，需要额外备份时可使用 `--data-backup`。
+
+### 文档
+
+- 排障手册、使用手册与中英文 README 补充构建时 `/tmp` 满（ENOSPC）和内存不足（SIGKILL）
+  的排查与 `TMPDIR` 切换方法，以及升级前备份去重说明。
+
+### 测试
+
+- 新增 `tests/test_build_diagnostics.sh`（33 个断言）：ENOSPC / SIGKILL / MISSING_EXPORT /
+  通用构建失败指引，`--doctor` 构建临时盘空间、inode、缺失 TMPDIR 分支，以及升级前备份
+  首次生成、同 HEAD 去重、切换 HEAD 重打、备份被删重打。
+
 ## [1.6.6] - 2026-12-14
 
 ### 新增
